@@ -1,0 +1,21 @@
+{
+  "name": "bordee-veille",
+  "private": true,
+  "type": "module",
+  "description": "Bordée — robot de veille conformité (canal R) : relit chaque semaine les textes de docs/normes/textes-surveilles.json.",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "veille": "node src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "node-html-parser": "7.1.0",
+    "unpdf": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
+}

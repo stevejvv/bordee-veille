@@ -1,0 +1,24 @@
+# Bordée — veille des textes de loi
+
+Robot qui relit chaque lundi les textes de loi officiels cités par
+[Bordée](https://bordee.app), le journal de bord des plaisanciers, pour
+repérer ce qui change.
+
+- La liste des textes suivis (titre, pavillon, adresse officielle) est publiée
+  par le site : <https://bordee.app/veille/textes-surveilles.json>.
+- Le robot s'identifie (`BordeeVeille/1.0`), respecte `robots.txt`, ne lit
+  qu'une page à la fois par site, avec au moins 3 secondes entre deux
+  requêtes, et ne contourne aucun blocage : un site qui refuse les robots
+  est simplement noté « non surveillé ».
+- Ce qu'il lit est envoyé à Bordée, qui compare avec la version précédente.
+
+Contact : contact@bordee.app
+
+Ce dépôt est une copie du dossier `tools/veille` du dépôt (privé) de Bordée,
+mise à jour par `tools/veille/export-public.sh`.
+
+```sh
+npm ci
+node src/main.ts --dry-run --registry https://bordee.app/veille/textes-surveilles.json
+npx vitest run
+```

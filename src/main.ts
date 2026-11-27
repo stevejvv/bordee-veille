@@ -1,0 +1,305 @@
+// Bordée — robot de veille conformité (canal R, lot R1).
+//
+// Relit les textes de docs/normes/textes-surveilles.json (registre généré
+// par build-registry.mjs, source de vérité dans git) et envoie ce qu'il a lu
+// à l'Edge Function veille_ingest, qui calcule le diff contre la référence et
+// ouvre au plus une alerte par texte. Steve tranche dans bordee.app/admin,
+// onglet Conformité.
+//
+// Usage :
+//   node src/main.ts --dry-run [--only CH,ch-yachts…] [--out dossier]
+//       lit tout sans rien envoyer, écrit le rapport (et les textes avec --out)
+//   VEILLE_INGEST_URL=… VEILLE_INGEST_SECRET=… node src/main.ts [--trigger manual]
+//       passage réel ; --test-change <id> ajoute une ligne à ce texte pour
+//       vérifier qu'une alerte s'ouvre (à classer ensuite « Fausse alerte »).
+//
+// Politesse : robot identifié (USER_AGENT), robots.txt respecté, au plus
+// SITES_IN_PARALLEL sites à la fois, une requête à la fois par site, 3 s
+// au moins entre deux requêtes d'un même site (plus si Crawl-delay).
+
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import {
+  checkText,
+  createSite,
+  type Outcome,
+  type RegistryText,
+  sha256,
+  USER_AGENT,
+} from './check.ts';
+import {
+  batches,
+  createIngest,
+  type IngestCheck,
+  type IngestResult,
+  type Reference,
+  type RunTotals,
+} from './ingest.ts';
+import { renderSummary, type ReportRow } from './report.ts';
+
+export const SITES_IN_PARALLEL = 4;
+export const TEST_CHANGE_LINE =
+  '[Essai du robot Bordée : ligne ajoutée pour vérifier l’alerte, à classer « Fausse alerte »]';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const REGISTRY = join(ROOT, 'docs', 'normes', 'textes-surveilles.json');
+
+type Registry = { texts: RegistryText[] };
+
+/** Regroupe par site : chaque site est relu en file, plusieurs sites en parallèle. */
+export function bySite(texts: RegistryText[]): Map<string, RegistryText[]> {
+  const out = new Map<string, RegistryText[]>();
+  for (const t of texts) {
+    const origin = new URL(t.url).origin;
+    out.set(origin, [...(out.get(origin) ?? []), t]);
+  }
+  return out;
+}
+
+export function selectTexts(
+  all: RegistryText[],
+  only: string | undefined,
+): RegistryText[] {
+  if (!only) return all;
+  const keys = new Set(
+    only
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  return all.filter((t) => keys.has(t.flag) || keys.has(t.id));
+}
+
+/** Contrôle → message pour veille_ingest (texte omis s'il est identique à la référence). */
+export function toIngest(
+  t: RegistryText,
+  o: Outcome,
+  ref: Reference | undefined,
+): IngestCheck | null {
+  const base = {
+    id: t.id,
+    flag: t.flag,
+    title: t.title.slice(0, 300),
+    url: t.url,
+  };
+  if (o.kind === 'error') return null;
+  if (o.kind !== 'read')
+    return { ...base, outcome: o.kind, http_status: o.status };
+  const same = ref?.ref_hash === o.hash;
+  return {
+    ...base,
+    outcome: 'read',
+    http_status: o.status,
+    hash: o.hash,
+    ...(same ? {} : { text: o.text }),
+  };
+}
+
+async function pool<T>(
+  items: T[],
+  size: number,
+  work: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const runners = Array.from(
+    { length: Math.min(size, items.length) },
+    async () => {
+      while (next < items.length) {
+        const item = items[next++] as T;
+        await work(item);
+      }
+    },
+  );
+  await Promise.all(runners);
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      'dry-run': { type: 'boolean', default: false },
+      only: { type: 'string' },
+      out: { type: 'string' },
+      trigger: { type: 'string', default: 'cron' },
+      'test-change': { type: 'string' },
+      report: { type: 'string', default: 'veille-report.json' },
+      registry: { type: 'string', default: REGISTRY },
+    },
+  });
+  const dry = values['dry-run'] === true;
+  const trigger = values.trigger === 'manual' ? 'manual' : 'cron';
+  const registry = await loadRegistry(values.registry ?? REGISTRY);
+  const texts = selectTexts(
+    registry.texts.filter((t) => t.url),
+    values.only,
+  );
+  const testChange = values['test-change'];
+  if (testChange && !texts.some((t) => t.id === testChange))
+    throw new Error(`--test-change : texte inconnu ${testChange}`);
+
+  const ingest = dry
+    ? null
+    : createIngest(env('VEILLE_INGEST_URL'), env('VEILLE_INGEST_SECRET'));
+  const started = ingest
+    ? await ingest.start(trigger)
+    : { run: 0, references: [] as Reference[] };
+  const refs = new Map(started.references.map((r) => [r.id, r]));
+  console.log(
+    `${USER_AGENT} : ${texts.length} textes, ${bySite(texts).size} sites${dry ? ' (essai, rien envoyé)' : `, passage n° ${started.run}`}`,
+  );
+
+  const rows: ReportRow[] = [];
+  const pending: IngestCheck[] = [];
+  let sending: Promise<void> = Promise.resolve();
+  const states = new Map<string, IngestResult>();
+
+  const flush = (force: boolean): void => {
+    if (!ingest) return;
+    const ready = batches(pending.splice(0));
+    const keep =
+      !force && ready.length > 0 && (ready.at(-1) as IngestCheck[]).length < 25
+        ? (ready.pop() as IngestCheck[])
+        : [];
+    pending.push(...keep);
+    for (const b of ready) {
+      sending = sending.then(async () => {
+        try {
+          for (const r of await ingest.record(b)) states.set(r.id, r);
+        } catch (e) {
+          for (const c of b)
+            states.set(c.id, {
+              id: c.id,
+              error: e instanceof Error ? e.message : String(e),
+            });
+        }
+      });
+    }
+  };
+
+  const sites = [...bySite(texts).entries()];
+  let done = 0;
+  try {
+    await walk();
+  } catch (e) {
+    // Le passage s'arrête : il est noté « échoué » plutôt que laissé en cours.
+    const message = e instanceof Error ? e.message : String(e);
+    if (ingest)
+      await ingest.finish(
+        started.run,
+        'failed',
+        { texts: 0, changes: 0, dead: 0, unreadable: 0, errors: 1 },
+        { fatal: message.slice(0, 500) },
+      );
+    throw e;
+  }
+
+  async function walk(): Promise<void> {
+    await pool(sites, SITES_IN_PARALLEL, async ([origin, list]) => {
+      const site = createSite(origin);
+      for (const t of list) {
+        let o = await checkText(site, t);
+        if (o.kind === 'read' && t.id === testChange) {
+          const text = `${o.text}\n${TEST_CHANGE_LINE}`;
+          o = { ...o, text, hash: sha256(text) };
+        }
+        rows.push({
+          id: t.id,
+          flag: t.flag,
+          title: t.title,
+          url: t.url,
+          outcome: o.kind,
+          status: o.status,
+          reason: o.kind === 'read' ? o.format : o.reason,
+          chars: o.kind === 'read' ? o.text.length : 0,
+        });
+        if (values.out && o.kind === 'read') {
+          mkdirSync(values.out, { recursive: true });
+          writeFileSync(join(values.out, `${t.id}.txt`), o.text);
+        }
+        const msg = toIngest(t, o, refs.get(t.id));
+        if (msg) pending.push(msg);
+        flush(false);
+        done++;
+        if (done % 25 === 0) console.log(`  ${done}/${texts.length}`);
+      }
+    });
+    flush(true);
+    await sending;
+  }
+
+  for (const r of rows) {
+    const s = states.get(r.id);
+    if (s?.state) r.state = s.state;
+    if (s?.error) r.ingestError = s.error;
+  }
+  const totals: RunTotals = {
+    texts: rows.filter((r) => r.outcome !== 'error' && !r.ingestError).length,
+    changes: rows.filter((r) => r.state === 'changement').length,
+    dead: rows.filter((r) => r.outcome === 'dead').length,
+    unreadable: rows.filter((r) => r.outcome === 'unreadable').length,
+    errors: rows.filter((r) => r.outcome === 'error' || r.ingestError).length,
+  };
+  const status =
+    totals.errors === 0 ? 'ok' : totals.texts === 0 ? 'failed' : 'partial';
+  const errorsLog = rows
+    .filter((r) => r.outcome === 'error' || r.ingestError)
+    .map((r) => ({ id: r.id, reason: r.ingestError ?? r.reason }))
+    .slice(0, 200);
+  if (ingest)
+    await ingest.finish(started.run, status, totals, {
+      errors: errorsLog,
+      test_change: testChange ?? null,
+    });
+
+  rows.sort((a, b) => a.flag.localeCompare(b.flag) || a.id.localeCompare(b.id));
+  writeFileSync(
+    values.report ?? 'veille-report.json',
+    JSON.stringify({ run: started.run, dry, totals, status, rows }, null, 2),
+  );
+  const summary = renderSummary(rows, totals, dry);
+  console.log(summary);
+  const stepSummary = process.env.GITHUB_STEP_SUMMARY;
+  if (stepSummary) appendFileSync(stepSummary, `${summary}\n`);
+  if (status === 'failed') process.exitCode = 1;
+}
+
+/** Liste des textes : fichier du dépôt, ou adresse (https://bordee.app/veille/textes-surveilles.json). */
+export async function loadRegistry(
+  source: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Registry> {
+  if (!/^https?:\/\//.test(source))
+    return JSON.parse(readFileSync(source, 'utf8')) as Registry;
+  const res = await fetchImpl(source, {
+    headers: { 'User-Agent': USER_AGENT },
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok)
+    throw new Error(
+      `liste des textes illisible : HTTP ${res.status} ${source}`,
+    );
+  const data = (await res.json()) as Partial<Registry>;
+  if (!Array.isArray(data.texts) || data.texts.length === 0)
+    throw new Error(`liste des textes vide : ${source}`);
+  return { texts: data.texts };
+}
+
+function env(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`variable ${name} manquante`);
+  return v;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main().catch((e: unknown) => {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exitCode = 1;
+  });
+}

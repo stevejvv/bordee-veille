@@ -1,0 +1,262 @@
+// Contrôle d'un texte : téléchargement poli, lecture, classement en
+// lu / lien mort / illisible / erreur passagère.
+
+import { createHash } from 'node:crypto';
+
+import {
+  decodeHtml,
+  htmlText,
+  kindOf,
+  looksBlocked,
+  MIN_TEXT,
+  normalize,
+  pdfText,
+} from './extract.ts';
+import { ALLOW_ALL, parseRobots, type Robots } from './robots.ts';
+
+export const USER_AGENT =
+  'BordeeVeille/1.0 (+https://bordee.app; contact@bordee.app)';
+export const ROBOT_TOKEN = 'bordeeveille';
+/** Délai minimal entre deux requêtes vers un même site. */
+export const HOST_DELAY_MS = 3_000;
+export const TIMEOUT_MS = 45_000;
+/** Nouvelles tentatives après une panne passagère. */
+export const RETRIES = 2;
+export const MAX_BYTES = 40 * 1024 * 1024;
+
+export type RegistryText = {
+  id: string;
+  flag: string;
+  title: string;
+  url: string;
+  fiche?: string;
+  version?: string;
+  alternates: string[];
+};
+
+export type Outcome =
+  | {
+      kind: 'read';
+      status: number;
+      hash: string;
+      text: string;
+      format: 'pdf' | 'html' | 'text';
+    }
+  | { kind: 'dead'; status: number | null; reason: string }
+  | { kind: 'unreadable'; status: number | null; reason: string }
+  | { kind: 'error'; status: number | null; reason: string };
+
+export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+
+export const sha256 = (text: string): string =>
+  createHash('sha256').update(text, 'utf8').digest('hex');
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((r) => setTimeout(r, ms));
+
+async function readCapped(res: Response): Promise<Uint8Array | null> {
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
+}
+
+const errMessage = (e: unknown): string => {
+  if (e instanceof Error) {
+    const cause = (e as Error & { cause?: { code?: string } }).cause;
+    return cause?.code ? `${e.message} (${cause.code})` : e.message;
+  }
+  return String(e);
+};
+const isDnsFailure = (e: unknown): boolean =>
+  /ENOTFOUND|EAI_AGAIN|ERR_NAME_NOT_RESOLVED/.test(errMessage(e));
+
+/** Un site : requêtes en file, avec un délai entre elles et son robots.txt. */
+export type Site = {
+  origin: string;
+  robots: Robots | null;
+  delayMs: number;
+  last: number;
+};
+
+export function createSite(origin: string): Site {
+  return { origin, robots: null, delayMs: HOST_DELAY_MS, last: 0 };
+}
+
+async function politeFetch(
+  site: Site,
+  url: string,
+  fetchImpl: FetchLike,
+): Promise<Response> {
+  const wait = site.last + site.delayMs - Date.now();
+  if (wait > 0) await sleep(wait);
+  try {
+    return await fetchImpl(url, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept:
+          'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } finally {
+    site.last = Date.now();
+  }
+}
+
+async function robotsOf(site: Site, fetchImpl: FetchLike): Promise<Robots> {
+  if (site.robots) return site.robots;
+  let robots = ALLOW_ALL;
+  try {
+    const res = await politeFetch(site, `${site.origin}/robots.txt`, fetchImpl);
+    // 4xx : pas de robots.txt, tout est permis. 5xx : on lit quand même
+    // (une page par semaine), sans règle connue.
+    if (
+      res.ok &&
+      (res.headers.get('content-type') ?? '').includes('text/plain')
+    ) {
+      robots = parseRobots(await res.text(), ROBOT_TOKEN);
+    } else {
+      await res.body?.cancel();
+    }
+  } catch {
+    // robots.txt injoignable : même règle qu'un 5xx, la page dira si le site répond.
+    robots = ALLOW_ALL;
+  }
+  if (robots.crawlDelaySeconds !== null)
+    site.delayMs = Math.max(
+      HOST_DELAY_MS,
+      Math.min(30_000, robots.crawlDelaySeconds * 1000),
+    );
+  site.robots = robots;
+  return robots;
+}
+
+async function attempt(
+  site: Site,
+  url: string,
+  fetchImpl: FetchLike,
+): Promise<Outcome> {
+  let res: Response;
+  try {
+    res = await politeFetch(site, url, fetchImpl);
+  } catch (e) {
+    // Certificat invalide : on ne passe pas outre, le site reste non surveillé.
+    if (/CERT|SSL|TLS/i.test(errMessage(e)))
+      return {
+        kind: 'unreadable',
+        status: null,
+        reason: `certificat du site refusé : ${errMessage(e)}`,
+      };
+    if (isDnsFailure(e))
+      return {
+        kind: 'dead',
+        status: null,
+        reason: `site introuvable : ${errMessage(e)}`,
+      };
+    return { kind: 'error', status: null, reason: errMessage(e) };
+  }
+  const status = res.status;
+  if (status === 404 || status === 410) {
+    await res.body?.cancel();
+    return { kind: 'dead', status, reason: `HTTP ${status}` };
+  }
+  if ([401, 403, 406, 429, 451].includes(status)) {
+    await res.body?.cancel();
+    return {
+      kind: 'unreadable',
+      status,
+      reason: `le site refuse les robots (HTTP ${status})`,
+    };
+  }
+  if (status >= 500) {
+    await res.body?.cancel();
+    return { kind: 'error', status, reason: `HTTP ${status}` };
+  }
+  if (status >= 400) {
+    await res.body?.cancel();
+    return { kind: 'dead', status, reason: `HTTP ${status}` };
+  }
+  const bytes = await readCapped(res);
+  if (!bytes)
+    return { kind: 'unreadable', status, reason: 'fichier trop gros' };
+  const ct = res.headers.get('content-type');
+  const format = kindOf(ct, bytes, res.url || url);
+  let raw: string;
+  try {
+    if (format === 'pdf') raw = await pdfText(bytes);
+    else if (format === 'html') raw = htmlText(decodeHtml(bytes, ct));
+    else if (format === 'text') raw = decodeHtml(bytes, ct);
+    else
+      return {
+        kind: 'unreadable',
+        status,
+        reason: `format non lu (${ct ?? 'inconnu'})`,
+      };
+  } catch (e) {
+    return {
+      kind: 'unreadable',
+      status,
+      reason: `lecture impossible : ${errMessage(e)}`,
+    };
+  }
+  const text = normalize(raw);
+  if (looksBlocked(text))
+    return {
+      kind: 'unreadable',
+      status,
+      reason: 'page anti-robot ou JavaScript obligatoire',
+    };
+  if (text.length < MIN_TEXT) {
+    return {
+      kind: 'unreadable',
+      status,
+      reason:
+        format === 'pdf'
+          ? 'PDF sans texte (scanné ?)'
+          : 'page presque vide (JavaScript ?)',
+    };
+  }
+  return { kind: 'read', status, hash: sha256(text), text, format };
+}
+
+/** Contrôle un texte ; une seconde tentative après une erreur passagère. */
+export async function checkText(
+  site: Site,
+  t: RegistryText,
+  fetchImpl: FetchLike = fetch,
+): Promise<Outcome> {
+  const robots = await robotsOf(site, fetchImpl);
+  const u = new URL(t.url);
+  if (!robots.allowed(u.pathname + u.search))
+    return {
+      kind: 'unreadable',
+      status: null,
+      reason: 'interdit par robots.txt',
+    };
+  let out = await attempt(site, t.url, fetchImpl);
+  // Panne passagère (5xx, délai dépassé) : deux nouvelles tentatives, espacées.
+  for (let i = 1; i <= RETRIES && out.kind === 'error'; i++) {
+    await sleep(site.delayMs * 10 * i);
+    out = await attempt(site, t.url, fetchImpl);
+  }
+  return out;
+}
