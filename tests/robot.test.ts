@@ -116,6 +116,12 @@ describe('extraction et normalisation', () => {
     expect(sha256(a)).toBe(sha256(b));
   });
 
+  it('caractères de contrôle et demi-caractères isolés retirés (PDF)', () => {
+    const t = normalize('Arti\u0000cle 1\u0007 : 游艇\ud800 检验\u0085 😀');
+    expect(t).toBe('Article 1 : 游艇 检验 😀');
+    expect(JSON.stringify(t)).not.toMatch(/\\u/);
+  });
+
   it('une longue ligne (PDF) est coupée en phrases', () => {
     const t = normalize(`${'Phrase un est assez longue. '.repeat(20)}Fin.`);
     expect(t.split('\n').length).toBeGreaterThan(10);

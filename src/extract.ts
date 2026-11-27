@@ -73,6 +73,9 @@ export function normalize(text: string): string {
   for (const raw of text.normalize('NFC').split(/\r?\n/)) {
     const line = raw
       .replace(/\u00ad/g, '')
+      // Caractères de contrôle (un PDF peut rendre des NUL, que Postgres
+      // refuse) et demi-caractères isolés : jamais du texte.
+      .replace(/[\u0000-\u0008\u000e-\u001f\u007f-\u009f]|\p{Cs}/gu, '')
       .replace(/[\u00a0\u2000-\u200b\u202f\u205f\u3000\ufeff\t]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
