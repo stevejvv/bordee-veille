@@ -12,6 +12,10 @@ repérer ce qui change.
   est simplement noté « non surveillé ».
 - Ce qu'il lit est envoyé à Bordée, qui compare avec la version précédente.
 
+Le même dépôt lance aussi, chaque jour, le relevé des chiffres de recherche
+Google de bordee.app (workflow « Relevé Search Console ») : un simple appel à
+Bordée, qui lit lui-même ces chiffres en lecture seule.
+
 Contact : contact@bordee.app
 
 Ce dépôt est une copie du dossier `tools/veille` du dépôt (privé) de Bordée,

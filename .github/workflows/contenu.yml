@@ -1,0 +1,49 @@
+# Bordée — relevé quotidien de la Search Console (section Contenu, lot C2).
+#
+# Chaque jour, demande à l'Edge Function contenu_releve de relire les chiffres
+# Google (clics, impressions, position par page) et de les garder dans la base.
+# Lecture seule chez Google ; ce dépôt n'a aucune clé Google ni de la base :
+# seulement l'adresse de veille_ingest (dont on déduit celle de
+# contenu_releve) et le secret VEILLE_INGEST_SECRET.
+#
+# Copié depuis le dépôt bordee par tools/veille/export-public.sh.
+
+name: Relevé Search Console
+
+on:
+  schedule:
+    # Chaque jour à 4 h 43 UTC.
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: 'Relire tout l’historique gardé par Google (16 mois)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: releve-search-console
+  cancel-in-progress: false
+
+jobs:
+  releve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Relevé
+        env:
+          VEILLE_INGEST_URL: ${{ secrets.VEILLE_INGEST_URL }}
+          VEILLE_INGEST_SECRET: ${{ secrets.VEILLE_INGEST_SECRET }}
+          BACKFILL: ${{ inputs.backfill }}
+        run: |
+          url="${VEILLE_INGEST_URL%/veille_ingest}/contenu_releve"
+          body='{}'
+          if [ "$BACKFILL" = "true" ]; then body='{"backfill":true}'; fi
+          curl -fsS --max-time 300 -X POST "$url" \
+            -H "x-veille-secret: $VEILLE_INGEST_SECRET" \
+            -H 'Content-Type: application/json' \
+            -d "$body"
+          echo
