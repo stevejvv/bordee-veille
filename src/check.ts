@@ -238,6 +238,80 @@ async function attempt(
   return { kind: 'read', status, hash: sha256(text), text, format };
 }
 
+export type PageOutcome =
+  | { kind: 'read'; status: number; html: string }
+  | {
+      kind: 'dead' | 'unreadable' | 'error';
+      status: number | null;
+      reason: string;
+    };
+
+/**
+ * Lit une page HTML (liste de sujets d'un forum) avec la même politesse que
+ * les textes : robots.txt respecté, délai par site, aucun contournement d'une
+ * page anti-robot.
+ */
+export async function fetchPage(
+  site: Site,
+  url: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<PageOutcome> {
+  const robots = await robotsOf(site, fetchImpl);
+  const u = new URL(url);
+  if (!robots.allowed(u.pathname + u.search))
+    return {
+      kind: 'unreadable',
+      status: null,
+      reason: 'interdit par robots.txt',
+    };
+  let res: Response;
+  try {
+    res = await politeFetch(site, url, fetchImpl);
+  } catch (e) {
+    if (isDnsFailure(e))
+      return {
+        kind: 'dead',
+        status: null,
+        reason: `site introuvable : ${errMessage(e)}`,
+      };
+    return { kind: 'error', status: null, reason: errMessage(e) };
+  }
+  const status = res.status;
+  if (status === 404 || status === 410) {
+    await res.body?.cancel();
+    return { kind: 'dead', status, reason: `HTTP ${status}` };
+  }
+  if ([401, 403, 406, 429, 451].includes(status)) {
+    await res.body?.cancel();
+    return {
+      kind: 'unreadable',
+      status,
+      reason: `le site refuse les robots (HTTP ${status})`,
+    };
+  }
+  if (status >= 400) {
+    await res.body?.cancel();
+    return { kind: 'error', status, reason: `HTTP ${status}` };
+  }
+  const bytes = await readCapped(res);
+  if (!bytes) return { kind: 'unreadable', status, reason: 'page trop grosse' };
+  const ct = res.headers.get('content-type');
+  if (kindOf(ct, bytes, res.url || url) !== 'html')
+    return {
+      kind: 'unreadable',
+      status,
+      reason: `format non lu (${ct ?? 'inconnu'})`,
+    };
+  const html = decodeHtml(bytes, ct);
+  if (looksBlocked(normalize(htmlText(html))))
+    return {
+      kind: 'unreadable',
+      status,
+      reason: 'page anti-robot ou JavaScript obligatoire',
+    };
+  return { kind: 'read', status, html };
+}
+
 /** Contrôle un texte ; une seconde tentative après une erreur passagère. */
 export async function checkText(
   site: Site,

@@ -16,6 +16,12 @@ Le même dépôt lance aussi, chaque jour, le relevé des chiffres de recherche
 Google de bordee.app (workflow « Relevé Search Console ») : un simple appel à
 Bordée, qui lit lui-même ces chiffres en lecture seule.
 
+Il lit enfin, le mardi et le vendredi, les listes de sujets de quelques forums
+nautiques (workflow « Veille des forums »), pour repérer les questions que
+se posent les plaisanciers. Lecture seule : aucun compte, aucun message
+posté, seuls le titre public d'un sujet et son lien sont gardés, jamais un
+pseudo.
+
 Contact : contact@bordee.app
 
 Ce dépôt est une copie du dossier `tools/veille` du dépôt (privé) de Bordée,
@@ -24,5 +30,6 @@ mise à jour par `tools/veille/export-public.sh`.
 ```sh
 npm ci
 node src/main.ts --dry-run --registry https://bordee.app/veille/textes-surveilles.json
+node src/forums-main.ts --dry-run
 npx vitest run
 ```

@@ -1,0 +1,76 @@
+# Bordée — veille des forums (canal C, lot F1).
+#
+# Le mardi et le vendredi, le robot lit les listes de sujets des forums
+# nautiques pilotes, garde les sujets qui touchent à ce que fait Bordée et les
+# envoie à l'Edge Function forums_ingest. Ils apparaissent dans
+# bordee.app/admin, Contenu › Idées de pages.
+#
+# Lecture seule : aucun compte sur les forums, aucun message posté, aucun
+# pseudo gardé, robots.txt respecté.
+#
+# Ce dépôt n'a aucune clé de la base : seulement l'adresse de veille_ingest
+# (dont on déduit celle de forums_ingest) et le secret VEILLE_INGEST_SECRET.
+#
+# Copié depuis le dépôt bordee par tools/veille/export-public.sh.
+
+name: Veille des forums
+
+on:
+  schedule:
+    # Mardi et vendredi à 3 h 37 UTC : avant le relevé de la demande (4 h 43),
+    # pour que la tâche Contenu traduise les titres étrangers le jour même.
+    - cron: '37 3 * * 2,5'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Essai : tout lire sans rien envoyer'
+        type: boolean
+        default: false
+      only:
+        description: 'Seulement ces forums (ex. hisse-et-oh,pneuboat), vide = tous'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: veille-forums
+  cancel-in-progress: false
+
+jobs:
+  forums:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - run: npm ci
+
+      - name: Lecture des forums
+        env:
+          VEILLE_INGEST_URL: ${{ secrets.VEILLE_INGEST_URL }}
+          VEILLE_INGEST_SECRET: ${{ secrets.VEILLE_INGEST_SECRET }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ONLY: ${{ inputs.only }}
+          TRIGGER: ${{ github.event_name == 'schedule' && 'cron' || 'manual' }}
+        run: |
+          args=(--trigger "$TRIGGER")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+          node src/forums-main.ts "${args[@]}"
+
+      - name: Rapport
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: forums-report
+          path: forums-report.json
+          if-no-files-found: ignore
+          retention-days: 30
