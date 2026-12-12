@@ -18,8 +18,8 @@ name: Veille conformité
 
 on:
   schedule:
-    # Lundi 5 h 17 UTC (6 h 17 ou 7 h 17 à Paris).
-    - cron: '17 5 * * 1'
+    # Lundi 2 h 17 UTC (3 h 17 ou 4 h 17 à Paris) : fini avant le tri de Claude à 6 h.
+    - cron: '17 2 * * 1'
   workflow_dispatch:
     inputs:
       dry_run:
