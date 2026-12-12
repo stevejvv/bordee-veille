@@ -29,10 +29,13 @@ import { parseArgs } from 'node:util';
 
 import {
   checkText,
+  checkUrl,
   createSite,
+  type FetchLike,
   type Outcome,
   type RegistryText,
   sha256,
+  type Site,
   USER_AGENT,
 } from './check.ts';
 import {
@@ -43,6 +46,7 @@ import {
   type Reference,
   type RunTotals,
 } from './ingest.ts';
+import { officialRoute } from './official.ts';
 import { renderSummary, type ReportRow } from './report.ts';
 
 export const SITES_IN_PARALLEL = 4;
@@ -54,11 +58,15 @@ const REGISTRY = join(ROOT, 'docs', 'normes', 'textes-surveilles.json');
 
 type Registry = { texts: RegistryText[] };
 
-/** Regroupe par site : chaque site est relu en file, plusieurs sites en parallèle. */
+/**
+ * Regroupe par site : chaque site est relu en file, plusieurs sites en
+ * parallèle. Un texte lu par un accès officiel compte pour le site de cet accès.
+ */
 export function bySite(texts: RegistryText[]): Map<string, RegistryText[]> {
   const out = new Map<string, RegistryText[]>();
   for (const t of texts) {
-    const origin = new URL(t.url).origin;
+    const route = officialRoute(t);
+    const origin = new URL(route ? route.url : t.url).origin;
     out.set(origin, [...(out.get(origin) ?? []), t]);
   }
   return out;
@@ -100,6 +108,67 @@ export function toIngest(
     http_status: o.status,
     hash: o.hash,
     ...(same ? {} : { text: o.text }),
+  };
+}
+
+/**
+ * Lit un texte, par l'accès officiel s'il en a un. La page du registre sert
+ * de repli, sans jamais créer de fausse alerte : elle n'est retenue que si
+ * elle donne le texte de référence, ou si l'accès officiel a échoué sur un
+ * texte encore jamais lu.
+ */
+export async function readText(
+  t: RegistryText,
+  site: Site,
+  refHash: string | null,
+  pageSite: (origin: string) => Site,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ outcome: Outcome; via: string | null }> {
+  const route = officialRoute(t);
+  if (!route)
+    return { outcome: await checkText(site, t, fetchImpl), via: null };
+  const api = await checkUrl(site, route.url, fetchImpl, route.decoder);
+  if (api.kind === 'read' && (refHash === null || api.hash === refHash))
+    return { outcome: api, via: route.via };
+  const page = await checkText(pageSite(new URL(t.url).origin), t, fetchImpl);
+  if (
+    page.kind === 'read' &&
+    (page.hash === refHash || (api.kind !== 'read' && refHash === null))
+  )
+    return { outcome: page, via: null };
+  return { outcome: api, via: route.via };
+}
+
+/**
+ * Garde en mémoire, le temps d'un passage, les gros fichiers de données
+ * partagés par plusieurs textes (un titre entier du CFR) : un seul
+ * téléchargement par semaine au lieu d'un par texte.
+ */
+export function memoFetch(
+  fetchImpl: FetchLike,
+  shared: (url: string) => boolean,
+): FetchLike {
+  const kept = new Map<
+    string,
+    Promise<{ status: number; headers: [string, string][]; body: ArrayBuffer }>
+  >();
+  return async (url, init) => {
+    if (!shared(url)) return fetchImpl(url, init);
+    let entry = kept.get(url);
+    if (!entry) {
+      entry = fetchImpl(url, init).then(async (res) => ({
+        status: res.status,
+        headers: [...res.headers.entries()],
+        body: await res.arrayBuffer(),
+      }));
+      kept.set(url, entry);
+      entry.catch(() => kept.delete(url));
+    }
+    const e = await entry;
+    return new Response(e.body.slice(0), {
+      status: e.status,
+      headers: e.headers,
+    });
   };
 }
 
@@ -184,6 +253,17 @@ async function main(): Promise<void> {
   };
 
   const sites = [...bySite(texts).entries()];
+  const fetchShared = memoFetch(fetch, (url) =>
+    url.startsWith('https://www.govinfo.gov/bulkdata/'),
+  );
+  const pageSites = new Map<string, Site>();
+  const pageSite = (origin: string): Site => {
+    const known = pageSites.get(origin);
+    if (known) return known;
+    const created = createSite(origin);
+    pageSites.set(origin, created);
+    return created;
+  };
   let done = 0;
   try {
     await walk();
@@ -204,7 +284,14 @@ async function main(): Promise<void> {
     await pool(sites, SITES_IN_PARALLEL, async ([origin, list]) => {
       const site = createSite(origin);
       for (const t of list) {
-        let o = await checkText(site, t);
+        const read = await readText(
+          t,
+          site,
+          refs.get(t.id)?.ref_hash ?? null,
+          pageSite,
+          fetchShared,
+        );
+        let o = read.outcome;
         if (o.kind === 'read' && t.id === testChange) {
           const text = `${o.text}\n${TEST_CHANGE_LINE}`;
           o = { ...o, text, hash: sha256(text) };
@@ -216,7 +303,14 @@ async function main(): Promise<void> {
           url: t.url,
           outcome: o.kind,
           status: o.status,
-          reason: o.kind === 'read' ? o.format : o.reason,
+          reason:
+            o.kind === 'read'
+              ? read.via
+                ? `${o.format}, ${read.via}`
+                : o.format
+              : read.via
+                ? `${o.reason} (${read.via})`
+                : o.reason,
           chars: o.kind === 'read' ? o.text.length : 0,
         });
         if (values.out && o.kind === 'read') {

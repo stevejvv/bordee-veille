@@ -89,13 +89,18 @@ export function normalize(text: string): string {
 }
 
 /** HTML → texte du contenu principal (sans menus, bandeaux, scripts). */
-export function htmlText(html: string): string {
+export function htmlText(
+  html: string,
+  opts: { keepForms?: boolean } = {},
+): string {
   const root = parse(html, {
     comment: false,
     blockTextElements: { pre: true },
   });
-  for (const sel of NOISE)
+  for (const sel of NOISE) {
+    if (opts.keepForms && sel === 'form') continue;
     for (const el of root.querySelectorAll(sel)) el.remove();
+  }
   const body: HTMLElement = root.querySelector('body') ?? root;
   const bodyLen = body.structuredText.length;
   for (const sel of MAIN) {
