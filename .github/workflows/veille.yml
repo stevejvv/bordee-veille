@@ -18,7 +18,7 @@ name: Veille conformité
 
 on:
   schedule:
-    # Lundi 2 h 17 UTC (3 h 17 ou 4 h 17 à Paris) : fini avant le tri de Claude à 6 h.
+    # Lundi 2 h 17 UTC (3 h 17 ou 4 h 17 à Paris) : fini avant le rattrapage du Mac (9 h) et le tri de Claude (10 h).
     - cron: '17 2 * * 1'
   workflow_dispatch:
     inputs:
