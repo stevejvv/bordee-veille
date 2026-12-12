@@ -150,10 +150,20 @@ async function robotsOf(site: Site, fetchImpl: FetchLike): Promise<Robots> {
   return robots;
 }
 
+/**
+ * Lecture d'un format propre à une source (XML d'un journal officiel, JSON
+ * d'une API) : rend le texte brut, ou null si ce n'est pas le format attendu.
+ */
+export type Decoder = (
+  bytes: Uint8Array,
+  contentType: string | null,
+) => string | null;
+
 async function attempt(
   site: Site,
   url: string,
   fetchImpl: FetchLike,
+  decoder?: Decoder,
 ): Promise<Outcome> {
   let res: Response;
   try {
@@ -199,12 +209,37 @@ async function attempt(
   if (!bytes)
     return { kind: 'unreadable', status, reason: 'fichier trop gros' };
   const ct = res.headers.get('content-type');
+  if (decoder) {
+    let raw: string | null;
+    try {
+      raw = decoder(bytes, ct);
+    } catch (e) {
+      return {
+        kind: 'unreadable',
+        status,
+        reason: `lecture impossible : ${errMessage(e)}`,
+      };
+    }
+    if (raw === null)
+      return {
+        kind: 'unreadable',
+        status,
+        reason: `réponse inattendue de l’accès officiel (${ct ?? 'inconnu'})`,
+      };
+    const text = normalize(raw);
+    if (text.length < MIN_TEXT)
+      return { kind: 'unreadable', status, reason: 'texte presque vide' };
+    return { kind: 'read', status, hash: sha256(text), text, format: 'text' };
+  }
   const format = kindOf(ct, bytes, res.url || url);
   let raw: string;
+  let html: string | null = null;
   try {
     if (format === 'pdf') raw = await pdfText(bytes);
-    else if (format === 'html') raw = htmlText(decodeHtml(bytes, ct));
-    else if (format === 'text') raw = decodeHtml(bytes, ct);
+    else if (format === 'html') {
+      html = decodeHtml(bytes, ct);
+      raw = htmlText(html);
+    } else if (format === 'text') raw = decodeHtml(bytes, ct);
     else
       return {
         kind: 'unreadable',
@@ -218,7 +253,14 @@ async function attempt(
       reason: `lecture impossible : ${errMessage(e)}`,
     };
   }
-  const text = normalize(raw);
+  let text = normalize(raw);
+  // Page entière dans un <form> (sites ASP.NET, comme le RIS autrichien) :
+  // sans ce formulaire il ne restait rien. Seulement pour une page qui
+  // sinon serait illisible, pour ne pas changer l'empreinte des autres.
+  if (html !== null && text.length < MIN_TEXT) {
+    const kept = normalize(htmlText(html, { keepForms: true }));
+    if (kept.length >= MIN_TEXT) text = kept;
+  }
   if (looksBlocked(text))
     return {
       kind: 'unreadable',
@@ -318,19 +360,29 @@ export async function checkText(
   t: RegistryText,
   fetchImpl: FetchLike = fetch,
 ): Promise<Outcome> {
+  return checkUrl(site, t.url, fetchImpl);
+}
+
+/** Lit une adresse : robots.txt, puis jusqu'à trois tentatives espacées. */
+export async function checkUrl(
+  site: Site,
+  url: string,
+  fetchImpl: FetchLike = fetch,
+  decoder?: Decoder,
+): Promise<Outcome> {
   const robots = await robotsOf(site, fetchImpl);
-  const u = new URL(t.url);
+  const u = new URL(url);
   if (!robots.allowed(u.pathname + u.search))
     return {
       kind: 'unreadable',
       status: null,
       reason: 'interdit par robots.txt',
     };
-  let out = await attempt(site, t.url, fetchImpl);
+  let out = await attempt(site, url, fetchImpl, decoder);
   // Panne passagère (5xx, délai dépassé) : deux nouvelles tentatives, espacées.
   for (let i = 1; i <= RETRIES && out.kind === 'error'; i++) {
     await sleep(site.delayMs * 10 * i);
-    out = await attempt(site, t.url, fetchImpl);
+    out = await attempt(site, url, fetchImpl, decoder);
   }
   return out;
 }

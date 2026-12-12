@@ -10,6 +10,10 @@ repérer ce qui change.
   qu'une page à la fois par site, avec au moins 3 secondes entre deux
   requêtes, et ne contourne aucun blocage : un site qui refuse les robots
   est simplement noté « non surveillé ».
+- Quand un État publie ses textes en données ouvertes, le robot lit cette
+  version plutôt que la page faite pour les humains : XML de Retsinformation
+  (Danemark), données ouvertes Finlex (Finlande), API e-Gov (Japon), fichiers
+  du CFR sur govinfo.gov (États-Unis). Voir `src/official.ts`.
 - Ce qu'il lit est envoyé à Bordée, qui compare avec la version précédente.
 
 Le même dépôt lance aussi, chaque jour, le relevé des chiffres de recherche
