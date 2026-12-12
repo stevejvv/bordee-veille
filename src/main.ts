@@ -86,6 +86,19 @@ export function selectTexts(
   return all.filter((t) => keys.has(t.flag) || keys.has(t.id));
 }
 
+/** Rattrapage : les textes jamais lus, ou non lus au dernier passage. */
+export function toCatchUp(
+  texts: RegistryText[],
+  refs: Map<string, Reference>,
+): RegistryText[] {
+  return texts.filter((t) => {
+    const state = refs.get(t.id)?.state;
+    return (
+      state === undefined || state === 'nouveau' || state === 'non_surveille'
+    );
+  });
+}
+
 /** Contrôle → message pour veille_ingest (texte omis s'il est identique à la référence). */
 export function toIngest(
   t: RegistryText,
@@ -198,6 +211,11 @@ async function main(): Promise<void> {
       out: { type: 'string' },
       trigger: { type: 'string', default: 'cron' },
       'test-change': { type: 'string' },
+      // Passage de rattrapage (Mac de Steve, lundi matin) : seulement les
+      // textes que le passage de la nuit n'a pas pu lire.
+      rattrapage: { type: 'boolean', default: false },
+      // Pages en JavaScript affichées par Chrome (Mac seulement).
+      navigateur: { type: 'boolean', default: false },
       report: { type: 'string', default: 'veille-report.json' },
       registry: { type: 'string', default: REGISTRY },
     },
@@ -205,7 +223,7 @@ async function main(): Promise<void> {
   const dry = values['dry-run'] === true;
   const trigger = values.trigger === 'manual' ? 'manual' : 'cron';
   const registry = await loadRegistry(values.registry ?? REGISTRY);
-  const texts = selectTexts(
+  let texts = selectTexts(
     registry.texts.filter((t) => t.url),
     values.only,
   );
@@ -220,6 +238,13 @@ async function main(): Promise<void> {
     ? await ingest.start(trigger)
     : { run: 0, references: [] as Reference[] };
   const refs = new Map(started.references.map((r) => [r.id, r]));
+  if (values.rattrapage && ingest) texts = toCatchUp(texts, refs);
+  const renderer = values.navigateur
+    ? await (await import('./browser.ts')).createRenderer()
+    : null;
+  const worthRendering = renderer
+    ? (await import('./browser.ts')).worthRendering
+    : () => false;
   console.log(
     `${USER_AGENT} : ${texts.length} textes, ${bySite(texts).size} sites${dry ? ' (essai, rien envoyé)' : `, passage n° ${started.run}`}`,
   );
@@ -292,6 +317,11 @@ async function main(): Promise<void> {
           fetchShared,
         );
         let o = read.outcome;
+        if (renderer && worthRendering(o)) {
+          await new Promise((r) => setTimeout(r, 3_000));
+          o = await renderer.render(t.url);
+          if (o.kind === 'read') read.via = 'Chrome du Mac';
+        }
         if (o.kind === 'read' && t.id === testChange) {
           const text = `${o.text}\n${TEST_CHANGE_LINE}`;
           o = { ...o, text, hash: sha256(text) };
@@ -326,6 +356,7 @@ async function main(): Promise<void> {
     });
     flush(true);
     await sending;
+    await renderer?.close();
   }
 
   for (const r of rows) {

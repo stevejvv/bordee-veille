@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Lundi 9 h 00 (heure du Mac). Si le Mac dort à 9 h, launchd lance le
+     passage au réveil ; s'il est éteint, ce lundi est sauté. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.bordee.veille</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__HOME__/bordee-veille/mac/veille-mac.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Weekday</key>
+    <integer>1</integer>
+    <key>Hour</key>
+    <integer>9</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/bordee-veille/sortie.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/bordee-veille/erreurs.log</string>
+</dict>
+</plist>

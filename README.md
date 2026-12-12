@@ -14,6 +14,10 @@ repérer ce qui change.
   version plutôt que la page faite pour les humains : XML de Retsinformation
   (Danemark), données ouvertes Finlex (Finlande), API e-Gov (Japon), fichiers
   du CFR sur govinfo.gov (États-Unis). Voir `src/official.ts`.
+- Le lundi vers 9 h, un passage de rattrapage tourne sur le Mac de
+  Bordée (`mac/veille-mac.sh`) : seulement les textes que le passage de la
+  nuit n'a pas pu lire. Les pages faites en JavaScript y sont affichées par
+  Chrome sans fenêtre. Une page de défi anti-robot n'est jamais contournée.
 - Ce qu'il lit est envoyé à Bordée, qui compare avec la version précédente.
 
 Le même dépôt lance aussi, chaque jour, le relevé des chiffres de recherche
