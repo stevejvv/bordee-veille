@@ -250,6 +250,18 @@ export function officialRoute(t: Pick<RegistryText, 'url'>): Route | null {
     }
   }
 
+  // Canada : https://laws-lois.justice.gc.ca/fra/reglements/DORS-2010-91/TexteComplet.html
+  // (403 pour les robots) → XML officiel publié par Justice Canada sur GitHub
+  if (host === 'laws-lois.justice.gc.ca') {
+    const m = /^\/(fra|eng)\/(lois|reglements|acts|regulations)\/([\w.-]+?)(?:\/[\w.]+)?$/.exec(path);
+    if (m)
+      return {
+        via: 'XML Justice Canada (GitHub)',
+        url: `https://raw.githubusercontent.com/justicecanada/laws-lois-xml/main/${m[1]}/${m[2]}/${m[3]}.xml`,
+        decoder: xmlDecoder,
+      };
+  }
+
   // Danemark : https://www.retsinformation.dk/eli/lta/2024/765 → …/xml
   if (host === 'retsinformation.dk') {
     const m = /^\/eli\/([a-z]+)\/(\d{4})\/(\d+)$/.exec(path);
