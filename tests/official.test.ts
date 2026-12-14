@@ -271,3 +271,33 @@ describe('accès officiels : sans fausse alerte', () => {
     expect(f.calls).toHaveLength(1);
   });
 });
+
+describe('Canada et fichiers sans texte (14/12/2026)', () => {
+  it('Justice Canada : XML officiel sur GitHub', () => {
+    expect(
+      officialRoute({
+        url: 'https://laws-lois.justice.gc.ca/fra/reglements/DORS-2010-91/TexteComplet.html',
+      })?.url,
+    ).toBe(
+      'https://raw.githubusercontent.com/justicecanada/laws-lois-xml/main/fra/reglements/DORS-2010-91.xml',
+    );
+    expect(
+      officialRoute({ url: 'https://laws-lois.justice.gc.ca/fra/lois/C-10.15/TexteComplet.html' })?.url,
+    ).toBe('https://raw.githubusercontent.com/justicecanada/laws-lois-xml/main/fra/lois/C-10.15.xml');
+    expect(officialRoute({ url: 'https://tc.canada.ca/sites/default/files/x.pdf' })).toBeNull();
+  });
+
+  it('un document Word est surveillé par son empreinte, stable', async () => {
+    const bytes = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3]);
+    const fetchImpl: FetchLike = async (url) =>
+      url.endsWith('/robots.txt')
+        ? new Response('', { status: 404 })
+        : new Response(bytes.slice(), { status: 200, headers: { 'content-type': 'application/msword' } });
+    const t: RegistryText = { id: 'ua-doc', flag: 'UA', title: 'doc', url: 'https://x.gov.ua/a.doc', alternates: [] };
+    const a = await checkText(quick('https://x.gov.ua'), t, fetchImpl);
+    const b = await checkText(quick('https://x.gov.ua'), t, fetchImpl);
+    expect(a.kind).toBe('read');
+    expect(a).toEqual(b);
+    if (a.kind === 'read') expect(a.text).toContain('Taille : 7 octets');
+  });
+});

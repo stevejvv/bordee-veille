@@ -235,11 +235,13 @@ async function attempt(
   let raw: string;
   let html: string | null = null;
   try {
-    if (format === 'pdf') raw = await pdfText(bytes);
+    if (format === 'pdf') raw = await pdfText(bytes.slice()); // pdf.js vide le tableau qu'on lui donne
     else if (format === 'html') {
       html = decodeHtml(bytes, ct);
       raw = htmlText(html);
     } else if (format === 'text') raw = decodeHtml(bytes, ct);
+    else if (isOfficeDocument(ct, res.url || url))
+      return fileFingerprint(status, bytes, 'document bureautique');
     else
       return {
         kind: 'unreadable',
@@ -268,16 +270,40 @@ async function attempt(
       reason: 'page anti-robot ou JavaScript obligatoire',
     };
   if (text.length < MIN_TEXT) {
+    // PDF scanné : pas de texte, mais le fichier lui-même est surveillé.
+    if (format === 'pdf') return fileFingerprint(status, bytes, 'PDF scanné');
     return {
       kind: 'unreadable',
       status,
-      reason:
-        format === 'pdf'
-          ? 'PDF sans texte (scanné ?)'
-          : 'page presque vide (JavaScript ?)',
+      reason: 'page presque vide (JavaScript ?)',
     };
   }
   return { kind: 'read', status, hash: sha256(text), text, format };
+}
+
+/** .doc, .docx, .odt, .rtf : publiés tels quels par certaines administrations. */
+function isOfficeDocument(ct: string | null, url: string): boolean {
+  const c = (ct ?? '').toLowerCase();
+  return (
+    /msword|officedocument|opendocument|rtf/.test(c) ||
+    /\.(docx?|odt|rtf)($|\?)/i.test(url)
+  );
+}
+
+/**
+ * Fichier sans texte lisible (PDF scanné, document bureautique) : le robot
+ * en garde l'empreinte. Si l'administration publie un autre fichier à la
+ * même adresse, l'empreinte change et une alerte demande de le relire à la
+ * main. Jamais de fausse alerte : le même fichier donne la même empreinte.
+ */
+export function fileFingerprint(
+  status: number,
+  bytes: Uint8Array,
+  kind: string,
+): Outcome {
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const text = `Fichier sans texte lisible (${kind}), surveillé par son empreinte. À relire à la main s'il change.\nEmpreinte du fichier : ${digest}\nTaille : ${bytes.length} octets`;
+  return { kind: 'read', status, hash: sha256(text), text, format: 'text' };
 }
 
 export type PageOutcome =
