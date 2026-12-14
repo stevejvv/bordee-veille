@@ -47,6 +47,7 @@ import {
   type RunTotals,
 } from './ingest.ts';
 import { officialRoute } from './official.ts';
+import { zipFetch } from './zip.ts';
 import { renderSummary, type ReportRow } from './report.ts';
 
 export const SITES_IN_PARALLEL = 4;
@@ -289,7 +290,7 @@ async function main(): Promise<void> {
   };
 
   const sites = [...bySite(texts).entries()];
-  const fetchShared = memoFetch(fetch, (url) =>
+  const fetchShared = memoFetch(zipFetch(fetch), (url) =>
     url.startsWith('https://www.govinfo.gov/bulkdata/'),
   );
   const pageSites = new Map<string, Site>();

@@ -6,13 +6,48 @@
 // sur le même site en profite sans rien changer ici.
 
 import type { Decoder, RegistryText } from './check.ts';
+import { decodeHtml, htmlText } from './extract.ts';
+import { zipMemberUrl } from './zip.ts';
 
 export type Route = {
   /** Nom court, affiché dans le rapport : « API e-Gov (Japon) ». */
   via: string;
   url: string;
-  decoder: Decoder;
+  /** Absent : le fichier est lu comme une page ordinaire (HTML, PDF). */
+  decoder?: Decoder;
 };
+
+/**
+ * XML de Hong Kong : le texte y est coupé à la ligne comme sur papier, et
+ * le titre court est balisé au milieu des phrases. On recolle avant de lire.
+ */
+export const hongKongDecoder: Decoder = (bytes, ct) => {
+  const s = utf8(bytes);
+  if (!isXml(ct, s)) return null;
+  return xmlText(
+    s.replace(/\s+/g, ' ').replace(/<\/?(shortTitle|marker)\b[^>]*>/g, ' '),
+  );
+};
+
+/** Hong Kong : un zip par tranche de chapitres, mis à jour chaque semaine. */
+function hongKongZip(cap: number): string {
+  const part =
+    cap <= 300 ? 'cap_1_cap_300' : cap <= 600 ? 'cap_301_cap_600' : 'cap_601_cap_end';
+  return `https://resource.data.one.gov.hk/doj/data/hkel_c_leg_${part}_en.zip`;
+}
+
+const ICELAND_ZIP = 'https://www.althingi.is/lagasafn/zip/nuna/allt.zip';
+
+/**
+ * Loi islandaise du recueil : on retire la ligne d'édition (« Lagasafn.
+ * Íslensk lög 1. október 2026. Útgáfa 158a. »), qui change à chaque édition
+ * même quand la loi ne change pas.
+ */
+export const icelandDecoder: Decoder = (bytes, ct) =>
+  htmlText(decodeHtml(bytes, ct))
+    .split('\n')
+    .filter((l) => !/^\s*Lagasafn\.\s+Íslensk lög\b/.test(l))
+    .join('\n');
 
 const utf8 = (bytes: Uint8Array): string =>
   new TextDecoder('utf-8').decode(bytes);
@@ -293,6 +328,39 @@ export function officialRoute(t: Pick<RegistryText, 'url'>): Route | null {
         url: `https://laws.e-gov.go.jp/api/2/law_data/${m[1]}`,
         decoder: egovDecoder,
       };
+  }
+
+  // Hong Kong : https://www.elegislation.gov.hk/hk/cap548D!en (robots.txt
+  // l'interdit) → zip de data.gov.hk, fichier cap_548D_en_c\cap_548D_<date>_en_c.xml
+  if (host === 'elegislation.gov.hk') {
+    const m = /^\/hk\/cap(\d+)([A-Z]{0,2})!en$/.exec(path);
+    if (m)
+      return {
+        via: 'données ouvertes DATA.GOV.HK (Hong Kong)',
+        url: zipMemberUrl(
+          hongKongZip(Number(m[1])),
+          new RegExp(`^cap_${m[1]}${m[2]}_en_c[\\\\/]cap_${m[1]}${m[2]}_\\d+_en_c\\.xml$`),
+          'application/xml',
+        ),
+        decoder: hongKongDecoder,
+      };
+  }
+
+  // Islande : lois consolidées, https://www.althingi.is/lagas/nuna/2021066.html
+  // ou loi publiée au journal officiel, https://adverts.stjornartidindi.is/A_nr_66_2021.pdf
+  // (403 pour les robots) → recueil des lois en zip de l'Althingi, 2021066.html
+  if (host === 'althingi.is' || host === 'adverts.stjornartidindi.is') {
+    const m =
+      /^\/lagas\/nuna\/(\d{7})\.html$/.exec(path) ??
+      /^\/A_nr_(\d+)_(\d{4})\.pdf$/.exec(path);
+    if (m) {
+      const id = m[2] ? `${m[2]}${m[1]!.padStart(3, '0')}` : m[1]!;
+      return {
+        via: 'recueil des lois en zip (Althingi, Islande)',
+        url: zipMemberUrl(ICELAND_ZIP, new RegExp(`^${id}\\.html$`), 'text/html; charset=iso-8859-1'),
+        decoder: icelandDecoder,
+      };
+    }
   }
 
   return null;
