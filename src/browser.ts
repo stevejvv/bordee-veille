@@ -110,7 +110,7 @@ export async function createRenderer(
               : String(e),
         };
       } finally {
-        await page.close();
+        await page.close().catch(() => undefined);
       }
     },
     async close() {
