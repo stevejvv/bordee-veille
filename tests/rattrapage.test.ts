@@ -14,19 +14,23 @@ const t = (id: string): RegistryText => ({
 });
 
 describe('rattrapage du lundi (Mac)', () => {
-  it('seulement les textes non lus la nuit ou jamais lus', () => {
+  it('les textes pas lus avec succès depuis 5 jours, ou jamais lus', () => {
+    const now = new Date('2026-12-21T08:00:00Z');
     const refs = new Map<string, Reference>([
-      ['lu', { id: 'lu', ref_hash: 'a', state: 'ok' }],
-      ['bloque', { id: 'bloque', ref_hash: null, state: 'non_surveille' }],
+      ['lu', { id: 'lu', ref_hash: 'a', state: 'ok', checked_at: '2026-12-21T02:30:00Z' }],
+      ['vieux', { id: 'vieux', ref_hash: 'a', state: 'ok', checked_at: '2026-12-14T08:05:00Z' }],
+      ['sans-date', { id: 'sans-date', ref_hash: 'a', state: 'ok' }],
+      ['bloque', { id: 'bloque', ref_hash: null, state: 'non_surveille', checked_at: '2026-12-21T02:30:00Z' }],
       ['neuf', { id: 'neuf', ref_hash: null, state: 'nouveau' }],
-      ['change', { id: 'change', ref_hash: 'b', state: 'changement' }],
-      ['mort', { id: 'mort', ref_hash: null, state: 'lien_mort' }],
+      ['change', { id: 'change', ref_hash: 'b', state: 'changement', checked_at: '2026-12-20T02:30:00Z' }],
+      ['mort', { id: 'mort', ref_hash: null, state: 'lien_mort', checked_at: '2026-12-21T02:30:00Z' }],
     ]);
     const ids = toCatchUp(
-      ['lu', 'bloque', 'neuf', 'change', 'mort', 'inconnu'].map(t),
+      ['lu', 'vieux', 'sans-date', 'bloque', 'neuf', 'change', 'mort', 'inconnu'].map(t),
       refs,
+      now,
     ).map((x) => x.id);
-    expect(ids).toEqual(['bloque', 'neuf', 'inconnu']);
+    expect(ids).toEqual(['vieux', 'sans-date', 'bloque', 'neuf', 'mort', 'inconnu']);
   });
 
   it('Chrome seulement pour une page vide ou en JavaScript, jamais pour un refus', () => {

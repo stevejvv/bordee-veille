@@ -1,7 +1,13 @@
 // Client de l'Edge Function veille_ingest : le robot n'a que son secret,
 // aucune clé de la base.
 
-export type Reference = { id: string; ref_hash: string | null; state: string };
+export type Reference = {
+  id: string;
+  ref_hash: string | null;
+  state: string;
+  /** Dernier contrôle (ISO), donné par le serveur depuis la migration 066. */
+  checked_at?: string | null;
+};
 
 export type IngestCheck = {
   id: string;
