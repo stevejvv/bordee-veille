@@ -90,14 +90,25 @@ export function selectTexts(
 export function toCatchUp(
   texts: RegistryText[],
   refs: Map<string, Reference>,
+  now: Date = new Date(),
 ): RegistryText[] {
+  // Le robot du serveur ne passe pas toujours avant le Mac (GitHub lance la
+  // tâche du lundi avec des heures de retard) : le Mac relit donc tout texte
+  // qui n'a pas été lu avec succès depuis CATCH_UP_DAYS jours, en plus des
+  // textes jamais lus, illisibles ou au lien mort.
+  const limit = now.getTime() - CATCH_UP_DAYS * 86_400_000;
   return texts.filter((t) => {
-    const state = refs.get(t.id)?.state;
-    return (
-      state === undefined || state === 'nouveau' || state === 'non_surveille'
-    );
+    const ref = refs.get(t.id);
+    if (!ref || !READ_STATES.has(ref.state)) return true;
+    const at = ref.checked_at ? Date.parse(ref.checked_at) : Number.NaN;
+    return Number.isNaN(at) || at < limit;
   });
 }
+
+/** États d'un texte lu avec succès. */
+const READ_STATES: ReadonlySet<string> = new Set(['ok', 'changement', 'a_corriger']);
+/** Une lecture réussie plus récente que ça dispense le Mac de relire. */
+const CATCH_UP_DAYS = 5;
 
 /** Contrôle → message pour veille_ingest (texte omis s'il est identique à la référence). */
 export function toIngest(
