@@ -47,6 +47,7 @@ import {
   type RunTotals,
 } from './ingest.ts';
 import { officialRoute } from './official.ts';
+import { zipFetch } from './zip.ts';
 import { renderSummary, type ReportRow } from './report.ts';
 
 export const SITES_IN_PARALLEL = 4;
@@ -289,7 +290,7 @@ async function main(): Promise<void> {
   };
 
   const sites = [...bySite(texts).entries()];
-  const fetchShared = memoFetch(fetch, (url) =>
+  const fetchShared = memoFetch(zipFetch(fetch), (url) =>
     url.startsWith('https://www.govinfo.gov/bulkdata/'),
   );
   const pageSites = new Map<string, Site>();
@@ -314,23 +315,37 @@ async function main(): Promise<void> {
         { fatal: message.slice(0, 500) },
       );
     throw e;
+  } finally {
+    // Chrome fermé dans tous les cas : sinon node ne s'arrête jamais.
+    await closeQuietly(renderer);
   }
 
   async function walk(): Promise<void> {
     await pool(sites, SITES_IN_PARALLEL, async ([origin, list]) => {
       const site = createSite(origin);
       for (const t of list) {
-        const read = await readText(
-          t,
-          site,
-          refs.get(t.id)?.ref_hash ?? null,
-          pageSite,
-          fetchShared,
-        );
+        // Une erreur sur un texte (connexion coupée en pleine lecture :
+        // « terminated ») ne doit pas arrêter tout le passage.
+        let read: { outcome: Outcome; via: string | null };
+        try {
+          read = await readText(
+            t,
+            site,
+            refs.get(t.id)?.ref_hash ?? null,
+            pageSite,
+            fetchShared,
+          );
+        } catch (e) {
+          read = { outcome: errorOutcome(e), via: null };
+        }
         let o = read.outcome;
         if (renderer && worthRendering(o)) {
           await new Promise((r) => setTimeout(r, 3_000));
-          o = await renderer.render(t.url);
+          try {
+            o = await renderer.render(t.url);
+          } catch (e) {
+            o = errorOutcome(e);
+          }
           if (o.kind === 'read') read.via = 'Chrome du Mac';
         }
         if (o.kind === 'read' && t.id === testChange) {
@@ -367,7 +382,6 @@ async function main(): Promise<void> {
     });
     flush(true);
     await sending;
-    await renderer?.close();
   }
 
   for (const r of rows) {
@@ -425,6 +439,27 @@ export async function loadRegistry(
   if (!Array.isArray(data.texts) || data.texts.length === 0)
     throw new Error(`liste des textes vide : ${source}`);
   return { texts: data.texts };
+}
+
+/** Erreur imprévue sur un texte : erreur passagère, réessayée la semaine suivante. */
+export function errorOutcome(e: unknown): Outcome {
+  const message = e instanceof Error ? e.message : String(e);
+  return {
+    kind: 'error',
+    status: null,
+    reason: (message.split('\n')[0] ?? 'erreur').slice(0, 200),
+  };
+}
+
+/** Ferme le navigateur sans bloquer plus de 15 s ni lever d'erreur. */
+export async function closeQuietly(
+  renderer: { close(): Promise<void> } | null,
+): Promise<void> {
+  if (!renderer) return;
+  await Promise.race([
+    renderer.close().catch(() => undefined),
+    new Promise((r) => setTimeout(r, 15_000).unref()),
+  ]);
 }
 
 function env(name: string): string {
