@@ -7,6 +7,7 @@
 
 import type { Decoder, RegistryText } from './check.ts';
 import { decodeHtml, htmlText } from './extract.ts';
+import { nzLatestUrl, nzWorkId } from './nz.ts';
 import { zipMemberUrl } from './zip.ts';
 
 export type Route = {
@@ -361,6 +362,19 @@ export function officialRoute(t: Pick<RegistryText, 'url'>): Route | null {
         decoder: icelandDecoder,
       };
     }
+  }
+
+  // Nouvelle-Zélande : https://www.legislation.govt.nz/act/public/1994/104/en/latest/
+  // (JavaScript + test anti-robot) → API du PCO avec la clé de Bordée, puis
+  // XML officiel de la dernière version
+  if (host === 'legislation.govt.nz') {
+    const id = nzWorkId(path);
+    if (id)
+      return {
+        via: 'API legislation.govt.nz (Nouvelle-Zélande)',
+        url: nzLatestUrl(id),
+        decoder: xmlDecoder,
+      };
   }
 
   return null;
