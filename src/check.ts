@@ -389,6 +389,25 @@ export async function checkText(
   return checkUrl(site, t.url, fetchImpl);
 }
 
+/**
+ * Adresses qu'un site nous a autorisé PAR ÉCRIT à lire, alors que son
+ * robots.txt interdit tout aux robots. Seulement sur accord écrit du site,
+ * daté et gardé ; jamais pour passer un refus.
+ */
+const WRITTEN_PERMISSIONS: readonly { prefix: string; note: string }[] = [
+  {
+    // Lovdata, Ståle Hoberg, mail du 16/12/2026 à contact@bordee.app :
+    // « utilisez les jeux de données, un appel curl par jour convient ».
+    prefix: 'https://api.lovdata.no/v1/publicData/get/',
+    note: 'Lovdata, accord écrit du 16/12/2026',
+  },
+];
+
+export function writtenPermission(u: URL): boolean {
+  const href = u.origin + u.pathname;
+  return WRITTEN_PERMISSIONS.some((p) => href.startsWith(p.prefix));
+}
+
 /** Lit une adresse : robots.txt, puis jusqu'à trois tentatives espacées. */
 export async function checkUrl(
   site: Site,
@@ -396,8 +415,8 @@ export async function checkUrl(
   fetchImpl: FetchLike = fetch,
   decoder?: Decoder,
 ): Promise<Outcome> {
-  const robots = await robotsOf(site, fetchImpl);
   const u = new URL(url);
+  const robots = writtenPermission(u) ? ALLOW_ALL : await robotsOf(site, fetchImpl);
   if (!robots.allowed(u.pathname + u.search))
     return {
       kind: 'unreadable',

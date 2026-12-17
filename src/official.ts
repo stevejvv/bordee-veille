@@ -8,6 +8,7 @@
 import type { Decoder, RegistryText } from './check.ts';
 import { decodeHtml, htmlText } from './extract.ts';
 import { nzLatestUrl, nzWorkId } from './nz.ts';
+import { tarMemberUrl } from './tar.ts';
 import { zipMemberUrl } from './zip.ts';
 
 export type Route = {
@@ -375,6 +376,27 @@ export function officialRoute(t: Pick<RegistryText, 'url'>): Route | null {
         url: nzLatestUrl(id),
         decoder: xmlDecoder,
       };
+  }
+
+  // Norvège : https://lovdata.no/dokument/NL/lov/1998-06-26-47 ou
+  // …/SF/forskrift/1995-05-08-409 (robots.txt l'interdit) → jeux de données
+  // gratuits de Lovdata (accord écrit du 16/12/2026), fichiers
+  // nl/nl-19980626-047.xml et sf/sf-19950508-0409.xml
+  if (host === 'lovdata.no') {
+    const m = /^\/dokument\/(NL\/lov|SF\/forskrift)\/(\d{4})-(\d{2})-(\d{2})-(\d+)$/.exec(path);
+    if (m) {
+      const lov = m[1] === 'NL/lov';
+      const kind = lov ? 'nl' : 'sf';
+      const num = m[5]!.padStart(lov ? 3 : 4, '0');
+      return {
+        via: 'données ouvertes Lovdata (Norvège)',
+        url: tarMemberUrl(
+          `https://api.lovdata.no/v1/publicData/get/${lov ? 'gjeldende-lover' : 'gjeldende-sentrale-forskrifter'}.tar.bz2`,
+          `${kind}/${kind}-${m[2]}${m[3]}${m[4]}-${num}.xml`,
+          'text/html; charset=utf-8',
+        ),
+      };
+    }
   }
 
   return null;
