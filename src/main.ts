@@ -48,6 +48,7 @@ import {
 } from './ingest.ts';
 import { officialRoute } from './official.ts';
 import { nzFetch } from './nz.ts';
+import { tarFetch } from './tar.ts';
 import { zipFetch } from './zip.ts';
 import { renderSummary, type ReportRow } from './report.ts';
 
@@ -291,7 +292,7 @@ async function main(): Promise<void> {
   };
 
   const sites = [...bySite(texts).entries()];
-  const fetchShared = memoFetch(nzFetch(zipFetch(fetch)), (url) =>
+  const fetchShared = memoFetch(nzFetch(tarFetch(zipFetch(fetch))), (url) =>
     url.startsWith('https://www.govinfo.gov/bulkdata/'),
   );
   const pageSites = new Map<string, Site>();
