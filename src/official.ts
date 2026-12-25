@@ -7,6 +7,7 @@
 
 import type { Decoder, RegistryText } from './check.ts';
 import { decodeHtml, htmlText } from './extract.ts';
+import { nyLawRef, nyLawUrl } from './ny.ts';
 import { nzLatestUrl, nzWorkId } from './nz.ts';
 import { tarMemberUrl } from './tar.ts';
 import { zipMemberUrl } from './zip.ts';
@@ -363,6 +364,17 @@ export function officialRoute(t: Pick<RegistryText, 'url'>): Route | null {
         decoder: icelandDecoder,
       };
     }
+  }
+
+  // New York : https://www.nysenate.gov/legislation/laws/NAV/79-A (robots
+  // refusés) → service ouvert du Sénat, avec la clé de Bordée
+  if (host === 'nysenate.gov') {
+    const ref = nyLawRef(path);
+    if (ref)
+      return {
+        via: 'Open Legislation (Sénat de l’État de New York)',
+        url: nyLawUrl(ref.law, ref.location),
+      };
   }
 
   // Nouvelle-Zélande : https://www.legislation.govt.nz/act/public/1994/104/en/latest/
