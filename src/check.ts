@@ -105,12 +105,14 @@ async function politeFetch(
   url: string,
   fetchImpl: FetchLike,
 ): Promise<Response> {
-  const wait = site.last + site.delayMs - Date.now();
+  const api = publishedApiRule(url);
+  const delay = Math.max(site.delayMs, api?.delayMs ?? 0);
+  const wait = site.last + delay - Date.now();
   if (wait > 0) await sleep(wait);
   try {
     return await fetchImpl(url, {
       headers: {
-        'User-Agent': USER_AGENT,
+        'User-Agent': api?.userAgent ?? USER_AGENT,
         Accept:
           'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.5',
       },
@@ -408,6 +410,39 @@ export function writtenPermission(u: URL): boolean {
   return WRITTEN_PERMISSIONS.some((p) => href.startsWith(p.prefix));
 }
 
+/**
+ * Services de données ouvertes dont la notice officielle demande aux
+ * programmes de s'annoncer sous un nom imposé, alors que le robots.txt du
+ * site interdit tout aux robots ordinaires. On suit la notice à la lettre :
+ * seulement les adresses qu'elle décrit, avec le nom qu'elle impose.
+ * Jamais pour passer un refus : sans notice publique, pas d'entrée ici.
+ */
+const PUBLISHED_API_RULES: readonly {
+  prefix: string;
+  userAgent: string;
+  delayMs: number;
+  note: string;
+}[] = [
+  {
+    // Rada d'Ukraine, notice lue le 25/12/2026 :
+    // https://data.rada.gov.ua/open/main/api/page3 — accès ouvert à tous sans
+    // inscription, en-tête « User-Agent: OpenData » obligatoire, 60 requêtes
+    // par minute au plus. On reste très en dessous : une requête toutes les 7 s.
+    prefix: 'https://data.rada.gov.ua/laws/',
+    userAgent: 'OpenData',
+    delayMs: 7_000,
+    note: 'Rada, notice du service de données ouvertes',
+  },
+];
+
+export function publishedApiRule(
+  url: string | URL,
+): { userAgent: string; delayMs: number } | null {
+  const u = typeof url === 'string' ? new URL(url) : url;
+  const href = u.origin + u.pathname;
+  return PUBLISHED_API_RULES.find((p) => href.startsWith(p.prefix)) ?? null;
+}
+
 /** Lit une adresse : robots.txt, puis jusqu'à trois tentatives espacées. */
 export async function checkUrl(
   site: Site,
@@ -416,7 +451,10 @@ export async function checkUrl(
   decoder?: Decoder,
 ): Promise<Outcome> {
   const u = new URL(url);
-  const robots = writtenPermission(u) ? ALLOW_ALL : await robotsOf(site, fetchImpl);
+  const robots =
+    writtenPermission(u) || publishedApiRule(u)
+      ? ALLOW_ALL
+      : await robotsOf(site, fetchImpl);
   if (!robots.allowed(u.pathname + u.search))
     return {
       kind: 'unreadable',

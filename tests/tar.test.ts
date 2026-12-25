@@ -83,9 +83,13 @@ describe('Norvège (Lovdata)', () => {
 
 describe('accord écrit', () => {
   it('ne vaut que pour les jeux de données de Lovdata', async () => {
-    const { writtenPermission } = await import('../src/check.ts');
+    const { writtenPermission, publishedApiRule } = await import('../src/check.ts');
     expect(writtenPermission(new URL(`${LOVER}#tar=nl/x.xml`))).toBe(true);
     expect(writtenPermission(new URL('https://api.lovdata.no/v1/other'))).toBe(false);
     expect(writtenPermission(new URL('https://lovdata.no/dokument/NL/lov/1998-06-26-47'))).toBe(false);
+    // Rada : seulement les adresses décrites par la notice, avec le nom imposé.
+    expect(publishedApiRule('https://data.rada.gov.ua/laws/show/4495-17.txt')?.userAgent).toBe('OpenData');
+    expect(publishedApiRule('https://data.rada.gov.ua/open/main')).toBeNull();
+    expect(publishedApiRule('https://zakon.rada.gov.ua/laws/show/4495-17')).toBeNull();
   });
 });
