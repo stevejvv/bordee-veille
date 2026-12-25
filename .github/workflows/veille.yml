@@ -13,7 +13,8 @@
 #
 # Le robot n'a AUCUNE clé de la base : seulement l'adresse de veille_ingest et
 # son secret (secrets du dépôt VEILLE_INGEST_URL et VEILLE_INGEST_SECRET), plus
-# la clé de l'API néo-zélandaise (secret NZ_LEGISLATION_API_KEY).
+# la clé de l'API néo-zélandaise (secret NZ_LEGISLATION_API_KEY) et celle du
+# service ouvert du Sénat de New York (secret NY_LEGISLATION_API_KEY).
 
 name: Veille conformité
 
@@ -64,6 +65,7 @@ jobs:
           VEILLE_INGEST_URL: ${{ secrets.VEILLE_INGEST_URL }}
           VEILLE_INGEST_SECRET: ${{ secrets.VEILLE_INGEST_SECRET }}
           NZ_LEGISLATION_API_KEY: ${{ secrets.NZ_LEGISLATION_API_KEY }}
+          NY_LEGISLATION_API_KEY: ${{ secrets.NY_LEGISLATION_API_KEY }}
           DRY_RUN: ${{ inputs.dry_run }}
           ONLY: ${{ inputs.only }}
           TEST_CHANGE: ${{ inputs.test_change }}
